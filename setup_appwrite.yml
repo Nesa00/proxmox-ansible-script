@@ -1,0 +1,75 @@
+---
+- name: Deploy Appwrite on Proxmox VM
+  hosts: proxmox_host
+  vars:
+    # Proxmox Settings
+    pm_api_host: "192.168.1.10"
+    pm_api_user: "root@pam!tokenname"
+    pm_api_token_id: "your-token-id"
+    pm_api_token_secret: "your-token-secret"
+    
+    # VM Settings
+    vm_id: 105
+    vm_name: "appwrite-server"
+    vm_template: 9000  # Your Ubuntu Template ID
+    target_node: "pve"
+    
+    # Appwrite Settings
+    appwrite_hostname: "appwrite.local"
+
+  tasks:
+    - name: Clone VM from Template
+      community.general.proxmox_kvm:
+        api_user: "{{ pm_api_user }}"
+        api_token_id: "{{ pm_api_token_id }}"
+        api_token_secret: "{{ pm_api_token_secret }}"
+        api_host: "{{ pm_api_host }}"
+        node: "{{ target_node }}"
+        vmid: "{{ vm_id }}"
+        name: "{{ vm_name }}"
+        clone: "{{ vm_template }}"
+        full: true
+        memory: 4096
+        cores: 2
+        net0: "virtio,bridge=vmbr0"
+        storage: "local-lvm"
+        state: started
+
+    - name: Wait for VM to boot and SSH to become ready
+      wait_for:
+        host: 192.168.1.50
+        port: 22
+        delay: 10
+        timeout: 300
+
+- name: Configure Appwrite inside the VM
+  hosts: appwrite_vm
+  become: true
+  tasks:
+    - name: Update and install Docker dependencies
+      apt:
+        update_cache: yes
+        name: [apt-transport-https, ca-certificates, curl, software-properties-common]
+
+    - name: Install Docker and Docker Compose
+      shell: curl -fsSL https://get.docker.com | sh
+
+    - name: Ensure Swap is enabled (2GB)
+      shell: |
+        if [ ! -f /swapfile ]; then
+          fallocate -l 2G /swapfile
+          chmod 600 /swapfile
+          mkswap /swapfile
+          swapon /swapfile
+          echo '/swapfile none swap sw 0 0' >> /etc/fstab
+        fi
+
+    - name: Deploy Appwrite via Docker Compose (Non-interactive)
+      shell: |
+        mkdir -p ~/appwrite && cd ~/appwrite
+        curl -o docker-compose.yml https://appwrite.io
+        curl -o .env https://appwrite.io
+        # Set the hostname in the .env file
+        sed -i 's/_APP_DOMAIN=.*/_APP_DOMAIN={{ appwrite_hostname }}/' .env
+        sed -i 's/_APP_DOMAIN_TARGET=.*/_APP_DOMAIN_TARGET={{ appwrite_hostname }}/' .env
+        docker compose up -d
